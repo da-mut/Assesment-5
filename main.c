@@ -12,8 +12,7 @@
  *   sudo apt install build-essential libncurses-dev
  *
  * COMPILE (from the folder containing this file):
- *   gcc -std=c11 -Wall -Wextra -Wpedantic \
- *       starter_relic_rush.c -lncurses -o relic_rush
+ *   gcc -std=c11 -Wall -Wextra -Wpedantic \starter_relic_rush.c -lncurses -o relic_rush
  *
  * RUN:
  *   ./relic_rush
@@ -82,7 +81,15 @@
 #define DELIVERIES_PER_LEVEL 5
 #define MAX_LEVEL 5
 
+#define WALL_COLLISION_PENALTY 2
+#define ROBOT_COLLISION_PENALTY 1
+#define TRAP_PENALTY 4
+
+#define WARP_DISTANCE 3
+#define WARP_TURN_COUNTER 5 //how many turns until warp is active again
+#define OPPONENT_ROBOT(player) ((player == 0? 1: 0))
 typedef struct { int x, y; } Position;
+
 
 typedef enum { MODE_SOLO = 0, MODE_LOCAL = 1, MODE_VS_AI = 2 } GameMode;
 typedef enum { SEARCH_BFS = 0, SEARCH_DIJKSTRA = 1, SEARCH_ASTAR = 2 } SearchAlgorithm;
@@ -101,6 +108,7 @@ typedef struct {
     int score;
     int carrying;          /* 0 when empty, otherwise treasure value */
     int deliveries;
+    long warp_timer;
     char name[20];
 } Robot;
 
@@ -323,7 +331,12 @@ static void spawn_relic(Game *g) {
            Set value = 10 for most relics and = 20 for some relics.
            Set active = 1, then return to avoid adding multiple relics.
          */
-        break; /* starter guard: remove or replace when implementing */
+        g->relics[slot].position.x = x;
+        g->relics[slot].position.y = y;
+        g->relics[slot].active = true;
+        g->relics[slot].value = random_range(g, 0 , 15) > 10? 20 : 10; //20 value ralics spawn 50% less
+        return;
+        //break; /* starter guard: remove or replace when implementing */
     }
 }
 
@@ -379,12 +392,14 @@ void game_init(Game *g, unsigned int seed, GameMode mode,
     g->level = 1;
     g->robots[0].heading = (Position){1, 0};
     g->robots[1].heading = (Position){-1, 0};
+
+    
     generate_ruins(g, 24);
     spawn_traps(g, 4);
     for (int i = 0; i < MAX_RELICS; ++i) spawn_relic(g);
     game_reveal(g);
     snprintf(g->message, sizeof(g->message),
-             "Steer with WASD / IJKL. Pickup and home-base delivery are automatic!");
+             "WASD to steer, z to warp / IJKL (or arrow) to steer, m to warp. Pickup and home-base delivery are automatic!");
 }
 
 /* Change direction without moving; changing to a DIFFERENT direction
@@ -399,6 +414,20 @@ int game_set_heading(Game *g, int player, int dx, int dy) {
         (dx == 0 && dy == 0) || (dx != 0 && dy != 0) ||
         dx < -1 || dx > 1 || dy < -1 || dy > 1) return 0;
     /* TODO P2: update g->robots[player].heading and blocked. */
+    int enemy = player == 0? 1: 0;
+    Position target_pos = {g->robots[player].position.x + dx, g->robots[player].position.y + dy};
+    if(g->robots[player].heading.x != dx || g->robots[player].heading.y != dy)
+    {
+        g->robots[player].heading.x = dx;
+        g->robots[player].heading.y = dy;
+        g->robots[player].blocked = false; //if a new direction is chosen blocked is set to false without checking. If the new direction is blocked, game_move will handle it. 
+    }
+    /*else if(pos_equal(target_pos, g->robots[enemy].position))
+    {
+        g->robots[player].blocked = false;
+    }*/
+
+    
     return 0;
 }
 
@@ -428,7 +457,14 @@ int game_tick_ms(const Game *g) {
    Use generate_ruins() and spawn_traps() to ADD obstacles without
    disconnecting the map. Helper functions are provided above. */
 static void update_level(Game *g) {
-    (void)g;
+    
+    int combined_delivery_count = g->robots[0].deliveries + g->robots[1].deliveries;
+    if(combined_delivery_count != 0 && combined_delivery_count % DELIVERIES_PER_LEVEL == 0 && g->level != MAX_LEVEL)
+    {
+        g->level++;
+        generate_ruins(g, 4 + 20 * g->level);
+        spawn_traps(g, 4 + 4 * g->level);
+    }
     /* TODO P3B: calculate level from combined deliveries;
        increase wall/trap targets at each level; do not remove existing walls. */
 }
@@ -441,11 +477,25 @@ static void update_level(Game *g) {
    creates one replacement relic, and may call update_level().
    Reusing the provided game_relic_at() / spawn_relic() helps. */
 static void resolve_cell(Game *g, int player) {
-    (void)g;
-    (void)player;
+    //(void)g;
+    //(void)player;
     /* TODO P3A: Write pickup/delivery logic here. */
-    (void)update_level;  /* call after a successful delivery */
-    (void)pos_equal;     /* useful helper when implementing deliveries */
+    int relic = game_relic_at(g, g->robots[player].position.x,  g->robots[player].position.y);
+    if(relic != -1 && g->relics[relic].active && g->robots[player].carrying == 0) //pickup
+    {
+        g->robots[player].carrying = g->relics[relic].value;
+        g->relics[relic].active = false; //deactivate relic after pickup.
+        spawn_relic(g);
+    }
+    if(pos_equal(g->robots[player].base, g->robots[player].position) && g->robots[player].carrying != 0) //delivery
+    {
+        g->robots[player].score += g->robots[player].carrying;
+        g->robots[player].carrying = 0;
+        g->robots[player].deliveries++;
+        update_level(g);
+    }
+    //(void)update_level;  /* call after a successful delivery */
+    //(void)pos_equal;     /* useful helper when implementing deliveries */
 }
 
 /* TODO P2/P3A/P3C: Move a robot ONE CELL in a cardinal direction.
@@ -457,18 +507,47 @@ static void resolve_cell(Game *g, int player) {
    - traversing traps is allowed; scores may be negative
    - game_tick_player() must prevent repeated impact penalties.
    The placeholder deliberately does not move a robot yet. */
+//moves player, checking if it can move to the desired position first. Applies penalties for collisions.
 int game_move(Game *g, int player, int dx, int dy) {
+    
     if (player < 0 || player >= game_active_player_count(g) ||
         (dx == 0 && dy == 0) || (dx != 0 && dy != 0) ||
         dx < -1 || dx > 1 || dy < -1 || dy > 1) return 0;
+    
     Robot *r = &g->robots[player];
     int target_x = r->position.x + dx;
     int target_y = r->position.y + dy;
-    (void)target_x;
-    (void)target_y;
+    //(void)target_x;
+    //(void)target_y;
     /* TODO P2/P3A/P3C: implement movement, collision and trap logic.
        After a successful move: game_reveal(g); resolve_cell(g, player); */
-    (void)resolve_cell;  /* remove when implementing movement */
+    int enemy = player == 1? 0 : 1;
+    if(!game_walkable(g, target_x, target_y))//collision with map/boundary
+    {
+        if(!g->robots[player].blocked)
+            g->robots[player].score -= WALL_COLLISION_PENALTY;
+        g->robots[player].blocked = true;
+
+        return 0;
+    }
+    else if(g->mode != MODE_SOLO && g->robots[enemy].position.x == target_x && g->robots[enemy].position.y == target_y) //collision with other robot.
+    {
+        if(g->robots[player].blocked != 2)
+            g->robots[player].score -= ROBOT_COLLISION_PENALTY;
+        g->robots[player].blocked = 2;
+        return 0; 
+    }
+    g->robots[player].blocked = false;
+    if(g->trap[target_y][target_x])
+        g->robots[player].score -= TRAP_PENALTY;      
+    if(g->robots[player].blocked == false)
+    {
+        g->robots[player].position.x = target_x;
+        g->robots[player].position.y = target_y;
+    }
+    game_reveal(g); 
+    resolve_cell(g, player);
+    //(void)resolve_cell;  /* remove when implementing movement */
     return 0;
 }
 
@@ -478,12 +557,30 @@ int game_move(Game *g, int player, int dx, int dy) {
 int game_tick_player(Game *g, int player) {
     if (player < 0 || player >= game_active_player_count(g)) return 0;
     Robot *r = &g->robots[player];
-    if (r->blocked) return 0;
-    /* TODO P2: call game_move(g, player, r->heading.x, r->heading.y). */
+    r->warp_timer++;
+    if (r->blocked == 1) return 0;
+    
+    game_move(g, player, r->heading.x, r->heading.y);
     return 0;
 
 }
+//warps 3 units, ignoring any obstacles in the way.
+void warp(Game *g, int player)
+{
+    Robot *r = &g->robots[player];
+    Position warp_target = {r->heading.x * WARP_DISTANCE + r->position.x, r->heading.y * WARP_DISTANCE + r->position.y};
+    if(r->warp_timer >= WARP_TURN_COUNTER && game_walkable(g, warp_target.x, warp_target.y) && !pos_equal(r->position, g->robots[OPPONENT_ROBOT(player)].position))
+    {
+        r->position = warp_target;
+        r->warp_timer = 0;
+        if(g->trap[warp_target.y][warp_target.x])
+            r->score -= TRAP_PENALTY;
+        game_reveal(g); 
+        resolve_cell(g, player);
+    
+    }
 
+}
 
 
 /*==================== SECTION C: SEARCH AND AUTONOMOUS BOT ====================*/
@@ -538,12 +635,18 @@ int search_next_step(const Game *g, Position start, Position target,
                 if (!game_walkable(g, x, y)) continue;
                 int n = cell_id(x, y);
                 if (visited[n]) continue;
+               
                 /* TODO P4 - BFS (assessed):
                    Mark this neighbour as visited, set its distance,
                    remember its parent, and push it onto the queue.
                    Use visited[n], distance[n], parent[n], queue[back++].
                    The queue, neighbour loop, start and destination are
                    already set up for you above. */
+                queue[back++] = n;
+                visited[n] = true;
+                Position npos = {x, y};
+                parent[n] = current;
+                distance[n] = distance[current] + enter_cost(g, npos);
             }
         }
     } else {
@@ -574,6 +677,9 @@ int search_next_step(const Game *g, Position start, Position target,
                        cost is already calculated using enter_cost().
                        The array-selection loop above supports Dijkstra
                        (h = 0) and A* (Manhattan heuristic). */
+                       parent[n] = current;
+                       distance[n] = cost;
+
                 }
             }
         }
@@ -617,8 +723,37 @@ int search_next_step(const Game *g, Position start, Position target,
 void game_ai_step(Game *g) {
     if (g->mode != MODE_VS_AI) return;
     /* TODO P4: implement one autonomous decision and movement. */
-}
+    Position best_next = {0, 0};
+    if(g->robots[1].carrying != 0)
+    {
+        //head back to home base
+        search_next_step(g, g->robots[1].position, g->robots[1].base, g->algorithm, &best_next, NULL); //cost doesnt matter.
+    }
+    else
+    {
+        int best_cost = INT_MAX;
+        for(int i = 0; i < MAX_RELICS; i++)
+        {
+            if(!g->relics[i].active)
+                continue;
+            int cost;
+            Position next;
+            int result = search_next_step(g, g->robots[1].position, g->relics[i].position, g->algorithm, &next, &cost); 
+            if(result != 1)
+                continue;
+            if(cost < best_cost)
+            {
+                best_cost = cost;
+                best_next = next;
+            }  
+        }
 
+    }
+    int dx = best_next.x - g->robots[1].position.x;
+    int dy = best_next.y - g->robots[1].position.y;
+    game_set_heading(g, 1, dx, dy);
+    game_move(g, 1, dx, dy);
+}
 
 
 /*==================== SECTION D: NCURSES AND USER INPUT ====================*/
@@ -721,12 +856,22 @@ static void sanitize_name(char *str) {
 /* TODO P1: Ask for a player's name, validate/sanitize it and store it
    in `name` (max size-1 chars, null terminated). Enter may keep the default.
    `sanitize_name` above is a provided helper you may reuse. */
-static void ask_name(char *name, size_t size, const char *prompt) {
-    (void)name;
-    (void)size;
-    (void)prompt;
-    (void)sanitize_name;  /* remove when implementing name entry */
+static void ask_name(char *name, size_t size, const char *prompt) 
+{
     /* TODO P1: display a prompt and call getnstr() safely. */
+    echo();
+    printw("\n\t%s", prompt);
+    timeout(-1);
+    if(getnstr(name, size - 1) == ERR)    
+    {
+        timeout(100);
+        noecho();
+        return;
+    }
+    timeout(100);
+    noecho();
+    sanitize_name(name);
+
 }
 
 static int score_compare(const void *a, const void *b) {
@@ -764,7 +909,27 @@ static int save_score(const char *name, int score, const char *mode) {
     /* TODO P5: append the new result, sort and write the top 10.
        Useful functions: load_scores(), qsort(), fopen(), fprintf(), fclose().
        Return 1 on success; 0 if the file cannot be written. */
-    return 0;
+    ScoreEntry scores[MAX_LEADERBOARD];
+    int score_count = load_scores(scores, MAX_LEADERBOARD);
+    ScoreEntry entry = {score};
+    memcpy(entry.name, name, sizeof(entry.name));
+    memcpy(entry.mode, mode, sizeof(entry.mode));
+    
+    FILE *file = fopen("leaderboard.txt", "w");
+    if(file == NULL)
+        return 0;
+    //It should be noted that doing this results in the last score being overwritten if the capacity is full.   
+    if(score_count < MAX_LEADERBOARD)
+        scores[score_count++] = entry;
+    else scores[MAX_LEADERBOARD - 1] = entry;
+    qsort(scores, (size_t)score_count, sizeof(scores[0]), score_compare);
+    for(int i = 0; i < score_count; i++)
+    {
+        fprintf(file, "%d\t%19s\t%19s\n", scores[i].score, scores[i].name, scores[i].mode);
+    }
+    fclose(file);
+    return 1;
+    
 }
 
 static void draw_leaderboard(int x, int y, int max_rows) {
@@ -820,11 +985,18 @@ static int pick_mode(Options *options) {
             options->mode = MODE_SOLO;
             return 1;
         }
-        if (key == '2' || key == '3') {
+        else if (key == '2') {
             /* TODO P1: implement the two other menu options.
                '2' means MODE_LOCAL; '3' means MODE_VS_AI.
                Store the selected mode in options->mode and return 1.
                Until you do, these two menu options are not active. */
+            options->mode = MODE_LOCAL;
+            return 1;
+        }
+        else if(key == '3')
+        {
+            options->mode = MODE_VS_AI;
+            return 1;
         }
         if (key == 'a') {
             options->algorithm = (SearchAlgorithm)((options->algorithm + 1) % 3);
@@ -836,7 +1008,6 @@ static int pick_mode(Options *options) {
         }
     }
 }
-
 static void render_game(const Game *g, int seconds_left, int paused, int show_help) {
     erase();
     if (!terminal_ready()) { small_terminal_screen(); return; }
@@ -887,7 +1058,14 @@ static void render_game(const Game *g, int seconds_left, int paused, int show_he
                        using <, >, ^ or v as a head/indicator. You can either
                        replace the body symbol or draw a separate adjacent
                        character as long as the direction is clear. */
-                    character = p == 0 ? '1' : '2';
+                    if(g->robots[p].heading.x == 0 && g->robots[p].heading.y == -1)//UP
+                        character = '^';
+                    else if(g->robots[p].heading.x == -1 && g->robots[p].heading.y == 0)//RIGHT
+                        character = '<';
+                    else if(g->robots[p].heading.x == 0 && g->robots[p].heading.y == 1)//DOWN
+                        character = 'v';
+                    else if(g->robots[p].heading.x == 1 && g->robots[p].heading.y == 0)//LEFT
+                        character = '>';
                     col = p == 0 ? CP_RED : CP_BLUE;
                 }
             }
@@ -904,7 +1082,13 @@ static void render_game(const Game *g, int seconds_left, int paused, int show_he
        deliveries and carried relic value for each active player.
        In Human vs AI mode also show the search algorithm. */
     mvprintw(3, PANEL_X, "SCOREBOARD - TODO P5");
-    mvprintw(5, PANEL_X, "Display player data here");
+   
+    mvprintw(5, PANEL_X, "|P1| NAME: %s | SCORE: %d | DELIVERIES: %d | CARRIED: %d |", g->robots[0].name, g->robots[0].score, g->robots[0].deliveries, g->robots[0].carrying);
+    if(g->mode != MODE_SOLO)
+       mvprintw(6, PANEL_X, "|P2| NAME: %s | SCORE: %d | DELIVERIES: %d | CARRIED: %d |", g->robots[1].name, g->robots[1].score, g->robots[1].deliveries, g->robots[1].carrying);
+    if(g->mode == MODE_VS_AI)
+        mvprintw(7, PANEL_X, "Search Algorithm: %s", search_name(g->algorithm));
+
     mvprintw(13, PANEL_X, "Level: %d", g->level);
     mvprintw(14, PANEL_X, "LEGEND");
     mvprintw(15, PANEL_X, "* relic +10");
@@ -929,6 +1113,7 @@ static void render_game(const Game *g, int seconds_left, int paused, int show_he
     refresh();
 }
 
+
 static int process_key(Game *g, int key, int *pause, int *help, int *restart) {
     if (key == ERR || key == KEY_RESIZE) return 0;
     if (key >= 0 && key < 256) key = tolower((unsigned char)key);
@@ -938,11 +1123,58 @@ static int process_key(Game *g, int key, int *pause, int *help, int *restart) {
     if (key == 'f') { g->fog_enabled = !g->fog_enabled; return 0; }
     if (key == 'r') { *restart = 1; return 0; }
     if (*pause) return 0;
+
     /* TODO P2: map W/A/S/D to heading for RED (player 0).
        In MODE_LOCAL, map I/J/K/L (and optionally arrow keys) to
        heading for BLUE (player 1). Keep the global controls above.
        A single key selects heading; movement occurs on a world tick. */
-    (void)g;
+    switch (key)
+    {
+    case 'w': //UP
+        game_set_heading(g, 0, 0, -1);
+        break;
+    case 'a': //LEFT
+        game_set_heading(g, 0, -1, 0);
+        break;
+    case 's': //DOWN
+        game_set_heading(g, 0, 0, 1);
+        break;
+    case 'd': //RIGHT
+        game_set_heading(g, 0, 1, 0);
+        break;
+    case 'z':
+        warp(g, 0);
+        break;
+    default:
+        break;
+    }
+    if(g->mode == MODE_LOCAL)
+    {
+            switch (key)
+        {
+        case KEY_UP:
+        case 'i': //UP
+            game_set_heading(g, 1, 0, -1);
+            break;
+        case KEY_LEFT:
+        case 'j': //LEFT
+            game_set_heading(g, 1, -1, 0);
+            break;
+        case KEY_DOWN:
+        case 'k': //DOWN
+            game_set_heading(g, 1, 0, 1);
+            break;
+        case KEY_RIGHT:
+        case 'l': //RIGHT
+            game_set_heading(g, 1, 1, 0);
+            break;
+        case 'm':
+            warp(g, 1);
+            break;
+        default:
+            break;
+        }
+    }
     return 0;
 }
 
@@ -959,7 +1191,20 @@ static int end_screen(const Game *g, int save_ok) {
             /* TODO P5: Show final score(s), player name(s), winner/draw
                in two-player modes, and the game mode. */
             mvprintw(5, 8, "Mode: %s", mode_name(g->mode));
-            mvprintw(7, 8, "Final score / winner: TODO P5");
+            if(g->mode == MODE_SOLO)
+                mvprintw(7, 8, "Final score: %d", g->robots[0].score);
+            else
+            {
+                mvprintw(7, 8, "SCORES | %s(P1): %d | %s(P2): %d|", g->robots[0].name, g->robots[0].score, g->robots[1].name, g->robots[1].score);
+                if(g->robots[0].score == g->robots[1].score)
+                    mvprintw(9, 9, "ITS A DRAW!");
+                else if(g->robots[0].score > g->robots[1].score)
+                    mvprintw(9, 8, "WINNER: %s(P1)", g->robots[0].name);
+                else
+                    mvprintw(9, 8, "WINNER: %s(P2)", g->robots[1].name);
+
+                
+            }
             mvprintw(12, 8, "%s", save_ok ?
                      "Scores saved in leaderboard.txt" :
                      "Unable to write leaderboard.txt (check permissions)");
