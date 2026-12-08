@@ -63,7 +63,11 @@
 #include <ctype.h>
 #include <limits.h>
 #include <locale.h>
-#include <ncurses/ncurses.h>
+#ifdef _WIN32
+    #include <ncurses/ncurses.h>
+#else
+  #include <ncurses.h>
+#endif
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -414,19 +418,12 @@ int game_set_heading(Game *g, int player, int dx, int dy) {
         (dx == 0 && dy == 0) || (dx != 0 && dy != 0) ||
         dx < -1 || dx > 1 || dy < -1 || dy > 1) return 0;
     /* TODO P2: update g->robots[player].heading and blocked. */
-    int enemy = player == 0? 1: 0;
-    Position target_pos = {g->robots[player].position.x + dx, g->robots[player].position.y + dy};
     if(g->robots[player].heading.x != dx || g->robots[player].heading.y != dy)
     {
         g->robots[player].heading.x = dx;
         g->robots[player].heading.y = dy;
         g->robots[player].blocked = false; //if a new direction is chosen blocked is set to false without checking. If the new direction is blocked, game_move will handle it. 
     }
-    /*else if(pos_equal(target_pos, g->robots[enemy].position))
-    {
-        g->robots[player].blocked = false;
-    }*/
-
     
     return 0;
 }
@@ -565,7 +562,7 @@ int game_tick_player(Game *g, int player) {
 
 }
 //warps 3 units, ignoring any obstacles in the way.
-void warp(Game *g, int player)
+void game_warp(Game *g, int player)
 {
     Robot *r = &g->robots[player];
     Position warp_target = {r->heading.x * WARP_DISTANCE + r->position.x, r->heading.y * WARP_DISTANCE + r->position.y};
@@ -1143,7 +1140,7 @@ static int process_key(Game *g, int key, int *pause, int *help, int *restart) {
         game_set_heading(g, 0, 1, 0);
         break;
     case 'z':
-        warp(g, 0);
+        game_warp(g, 0);
         break;
     default:
         break;
@@ -1169,7 +1166,7 @@ static int process_key(Game *g, int key, int *pause, int *help, int *restart) {
             game_set_heading(g, 1, 1, 0);
             break;
         case 'm':
-            warp(g, 1);
+            game_warp(g, 1);
             break;
         default:
             break;
