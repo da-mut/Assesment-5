@@ -413,7 +413,8 @@ void game_init(Game *g, unsigned int seed, GameMode mode,
    Directions must be cardinal unit vectors. Turning to a DIFFERENT
    heading unlocks the robot after a collision; repeating the same
    direction does not unlock it. */
-int game_set_heading(Game *g, int player, int dx, int dy) {
+int game_set_heading(Game *g, int player, int dx, int dy) 
+{
     if (player < 0 || player >= game_active_player_count(g) ||
         (dx == 0 && dy == 0) || (dx != 0 && dy != 0) ||
         dx < -1 || dx > 1 || dy < -1 || dy > 1) return 0;
@@ -427,7 +428,6 @@ int game_set_heading(Game *g, int player, int dx, int dy) {
     
     return 0;
 }
-
 int game_count_walls(const Game *g) {
     int count = 0;
     for (int y = 0; y < MAP_H; ++y)
@@ -554,7 +554,8 @@ int game_move(Game *g, int player, int dx, int dy) {
 int game_tick_player(Game *g, int player) {
     if (player < 0 || player >= game_active_player_count(g)) return 0;
     Robot *r = &g->robots[player];
-    r->warp_timer++;
+    if(r->warp_timer < WARP_TURN_COUNTER)
+        r->warp_timer++;
     if (r->blocked == 1) return 0;
     
     game_move(g, player, r->heading.x, r->heading.y);
@@ -724,10 +725,11 @@ void game_ai_step(Game *g) {
     if(g->robots[1].carrying != 0)
     {
         //head back to home base
-        search_next_step(g, g->robots[1].position, g->robots[1].base, g->algorithm, &best_next, NULL); //cost doesnt matter.
+        search_next_step(g, g->robots[1].position, g->robots[1].base, g->algorithm, &best_next, NULL); //cost doesnt matter when returning.
     }
     else
     {
+        //searches all relics and picks the one with the least cost before moving towards it.
         int best_cost = INT_MAX;
         for(int i = 0; i < MAX_RELICS; i++)
         {
@@ -961,8 +963,8 @@ static void draw_menu(const Options *options) {
     mvprintw(12, 8, "A   AI pathfinding  : %-12s", search_name(options->algorithm));
     mvprintw(13, 8, "F   Mystery fog     : %s", options->fog ? "ON" : "OFF");
     mvprintw(14, 8, "T   Round duration  : %d seconds", options->duration);
-    mvprintw(16, 6, "Player 1: W A S D to STEER (automatic movement)");
-    mvprintw(17, 6, "Player 2: I J K L to STEER (or arrow keys)");
+    mvprintw(16, 6, "Player 1: W A S D to STEER aRd Z to WARP (automatic movement)");
+    mvprintw(17, 6, "Player 2: I J K L to STEER aRd M to WARP (or arrow keys)");
     mvprintw(18, 6, "Pass over relic to pick up; over YOUR base to score.");
     mvprintw(20, 6, "P = pause, H = help, F = toggle fog, Q = quit round");
     mvprintw(22, 6, "Press 1, 2 or 3 to play. Press Q here to exit.");
@@ -1078,11 +1080,10 @@ static void render_game(const Game *g, int seconds_left, int paused, int show_he
     /* TODO P5: Create a clear scoreboard showing name, current score,
        deliveries and carried relic value for each active player.
        In Human vs AI mode also show the search algorithm. */
-    mvprintw(3, PANEL_X, "SCOREBOARD - TODO P5");
-   
-    mvprintw(5, PANEL_X, "|P1| NAME: %s | SCORE: %d | DELIVERIES: %d | CARRIED: %d |", g->robots[0].name, g->robots[0].score, g->robots[0].deliveries, g->robots[0].carrying);
+    mvprintw(3, PANEL_X, "SCOREBOARD");
+    mvprintw(5, PANEL_X, "|P1| NAME: %s | SCORE: %d | WARP TIMER %d | DELIVERIES: %d | CARRIED: %d |", g->robots[0].name, g->robots[0].score, WARP_TURN_COUNTER - g->robots[0].warp_timer, g->robots[0].deliveries, g->robots[0].carrying);
     if(g->mode != MODE_SOLO)
-       mvprintw(6, PANEL_X, "|P2| NAME: %s | SCORE: %d | DELIVERIES: %d | CARRIED: %d |", g->robots[1].name, g->robots[1].score, g->robots[1].deliveries, g->robots[1].carrying);
+       mvprintw(6, PANEL_X, "|P2| NAME: %s | SCORE: %d | WARP TIMER %d | DELIVERIES: %d | CARRIED: %d |", g->robots[1].name, g->robots[1].score, WARP_TURN_COUNTER - g->robots[1].warp_timer ,g->robots[1].deliveries, g->robots[1].carrying);
     if(g->mode == MODE_VS_AI)
         mvprintw(7, PANEL_X, "Search Algorithm: %s", search_name(g->algorithm));
 
@@ -1096,7 +1097,7 @@ static void render_game(const Game *g, int seconds_left, int paused, int show_he
 
     mvprintw(21, 1, "Event: %-70.70s", g->message);
     if (show_help) {
-        mvprintw(22, 1, "RED: WASD to turn   BLUE: IJKL / arrows to turn");
+        mvprintw(22, 1, "RED: WASD to turn, Z to WARP   BLUE: IJKL/ arrows to turn, M to WARP");
         mvprintw(23, 1, "Auto-move; touch relic to collect, pass over R/B to score.");
     } else {
         mvprintw(22, 1, "WASD / IJKL steer | one penalty per hit; turn to resume");
